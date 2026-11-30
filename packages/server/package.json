@@ -45,7 +45,7 @@
   "dependencies": {
     "@donmai/core": "workspace:*",
     "@donmai/plugin-linear": "workspace:*",
-    "ioredis": "^6.0.0"
+    "ioredis": "^6.1.0"
   },
   "devDependencies": {
     "@types/node": "^22.5.4",
