@@ -116,6 +116,54 @@ function buildOptions(url: URL, creds: { username: string; password: string }): 
   return options
 }
 
+/** Default connect timeout: a stalled connect gives up and retries after this. */
+export const DEFAULT_REDIS_CONNECT_TIMEOUT_MS = 3_000
+
+/** Default TCP keep-alive initial delay for the client's socket. */
+export const DEFAULT_REDIS_KEEPALIVE_MS = 10_000
+
+/** Overrides the connect timeout (milliseconds, a positive integer). */
+export const REDIS_CONNECT_TIMEOUT_ENV = 'REDIS_CONNECT_TIMEOUT_MS'
+
+/** Overrides the keep-alive initial delay (milliseconds, a positive integer). */
+export const REDIS_KEEPALIVE_ENV = 'REDIS_KEEPALIVE_MS'
+
+function positiveIntFromEnv(
+  env: Record<string, string | undefined>,
+  name: string,
+  fallback: number,
+): number {
+  const raw = env[name]?.trim()
+  if (!raw) return fallback
+  const value = Number(raw)
+  if (!Number.isSafeInteger(value) || value <= 0) {
+    log.warn(`Ignoring ${name}: expected a positive integer of milliseconds`, { value: raw, using: fallback })
+    return fallback
+  }
+  return value
+}
+
+/**
+ * Connection options the shared client is built with.
+ *
+ * - `connectTimeout`: ioredis waits 10 s by default before giving up on a
+ *   stalled connect, and every command queued behind it waits too. The shared
+ *   client gives up after {@link DEFAULT_REDIS_CONNECT_TIMEOUT_MS} and retries.
+ * - `keepAlive`: the initial delay of TCP keep-alive on the socket, so a
+ *   connection dropped while idle (a frozen serverless instance, a NAT timeout)
+ *   is found by the operating system instead of by the next command. Set
+ *   explicitly because the default differs across ioredis majors (0, meaning
+ *   off, in v5).
+ */
+export function redisConnectionOptions(
+  env: Record<string, string | undefined> = process.env,
+): Pick<RedisOptions, 'connectTimeout' | 'keepAlive'> {
+  return {
+    connectTimeout: positiveIntFromEnv(env, REDIS_CONNECT_TIMEOUT_ENV, DEFAULT_REDIS_CONNECT_TIMEOUT_MS),
+    keepAlive: positiveIntFromEnv(env, REDIS_KEEPALIVE_ENV, DEFAULT_REDIS_KEEPALIVE_MS),
+  }
+}
+
 /**
  * Check if Redis is configured via REDIS_URL
  */
@@ -139,6 +187,7 @@ export function getRedisClient(): Redis {
 
     _redis = new Redis({
       ...urlOptions,
+      ...redisConnectionOptions(),
       maxRetriesPerRequest: 3,
       lazyConnect: true,
     })

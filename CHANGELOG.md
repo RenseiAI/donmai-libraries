@@ -14,6 +14,15 @@
 
 ### Fixes
 
+- **Shared Redis client gives up on a stalled connect in 3 s and keeps idle
+  connections alive** — `getRedisClient()` in `@donmai/server` now builds the
+  client with a `connectTimeout` of 3 000 ms (ioredis waits 10 s by default,
+  and every queued command waits with it) and TCP keep-alive with a 10 s initial
+  delay, so a connection dropped while idle is noticed by the operating system
+  instead of by the next command. Override them with `REDIS_CONNECT_TIMEOUT_MS`
+  and `REDIS_KEEPALIVE_MS` (positive integers of milliseconds; anything else is
+  ignored with a warning). `redisConnectionOptions()` returns the values used.
+
 - **Lossless session metadata writes** — `@donmai/server` now applies
   cost, provider, status, heartbeat-touch, requeue-reset, and ownership-
   transfer writes through a lossless raw-string compare-and-set: the writer
