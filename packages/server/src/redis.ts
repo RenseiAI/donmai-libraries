@@ -10,6 +10,32 @@ const log = {
 let _redis: Redis | null = null
 
 /**
+ * Default initial connect timeout (ms) for the shared Redis client.
+ * Overrides ioredis's 10 000 ms default so a stalled TCP/TLS connect fails
+ * over and retries within ~2.5 s instead of blocking queued commands for 10 s.
+ * Overridable via `REDIS_CONNECT_TIMEOUT_MS` or `?connectTimeout=<ms>`.
+ */
+export const DEFAULT_REDIS_CONNECT_TIMEOUT_MS = 2_500
+
+/**
+ * Default TCP keep-alive initial delay (ms) for the shared Redis client.
+ * Enables OS keep-alive probes within 15 s so connections silently dropped
+ * while idle (e.g. across serverless freezes or NAT resets) are detected
+ * proactively. Overridable via `REDIS_KEEP_ALIVE_MS` or `?keepAlive=<ms>`.
+ */
+export const DEFAULT_REDIS_KEEP_ALIVE_MS = 15_000
+
+/** Parse a strictly positive integer millisecond value; return undefined otherwise. */
+function parsePositiveIntMs(raw: string | undefined): number | undefined {
+  if (raw === undefined) return undefined
+  const trimmed = raw.trim()
+  if (!/^\d+$/.test(trimmed)) return undefined
+  const parsed = Number.parseInt(trimmed, 10)
+  if (!Number.isSafeInteger(parsed) || parsed <= 0) return undefined
+  return parsed
+}
+
+/**
  * Parse Redis URL using the modern URL class to avoid deprecated url.parse()
  * Supports redis:// and rediss:// (TLS) protocols.
  *
@@ -103,12 +129,22 @@ function buildOptions(url: URL, creds: { username: string; password: string }): 
     options.tls = {}
   }
 
-  // Parse query parameters (e.g., ?family=6)
+  // Parse query parameters (e.g., ?family=6&connectTimeout=2500&keepAlive=15000)
   for (const [key, value] of url.searchParams) {
     if (key === 'family') {
       const family = parseInt(value, 10)
       if (!isNaN(family)) {
         options.family = family as 4 | 6
+      }
+    } else if (key === 'connectTimeout') {
+      const connectTimeout = parsePositiveIntMs(value)
+      if (connectTimeout !== undefined) {
+        options.connectTimeout = connectTimeout
+      }
+    } else if (key === 'keepAlive') {
+      const keepAlive = parsePositiveIntMs(value)
+      if (keepAlive !== undefined) {
+        options.keepAlive = keepAlive
       }
     }
   }
@@ -124,6 +160,32 @@ export function isRedisConfigured(): boolean {
 }
 
 /**
+ * Assemble the ioredis options used by `getRedisClient()`.
+ *
+ * Precedence for `connectTimeout` and `keepAlive`:
+ *   1. Environment override (`REDIS_CONNECT_TIMEOUT_MS`, `REDIS_KEEP_ALIVE_MS`)
+ *   2. `REDIS_URL` query parameter (`?connectTimeout=...&keepAlive=...`)
+ *   3. Library defaults (`DEFAULT_REDIS_CONNECT_TIMEOUT_MS`, `DEFAULT_REDIS_KEEP_ALIVE_MS`)
+ */
+export function buildRedisClientOptions(
+  redisUrl: string,
+  env: NodeJS.ProcessEnv = process.env,
+): RedisOptions {
+  const urlOptions = parseRedisUrl(redisUrl)
+  const envConnectTimeout = parsePositiveIntMs(env.REDIS_CONNECT_TIMEOUT_MS)
+  const envKeepAlive = parsePositiveIntMs(env.REDIS_KEEP_ALIVE_MS)
+
+  return {
+    ...urlOptions,
+    connectTimeout:
+      envConnectTimeout ?? urlOptions.connectTimeout ?? DEFAULT_REDIS_CONNECT_TIMEOUT_MS,
+    keepAlive: envKeepAlive ?? urlOptions.keepAlive ?? DEFAULT_REDIS_KEEP_ALIVE_MS,
+    maxRetriesPerRequest: 3,
+    lazyConnect: true,
+  }
+}
+
+/**
  * Get the shared Redis client instance
  * Lazily initialized to avoid errors during build
  */
@@ -135,13 +197,7 @@ export function getRedisClient(): Redis {
       throw new Error('REDIS_URL not set - Redis operations will fail')
     }
 
-    const urlOptions = parseRedisUrl(redisUrl)
-
-    _redis = new Redis({
-      ...urlOptions,
-      maxRetriesPerRequest: 3,
-      lazyConnect: true,
-    })
+    _redis = new Redis(buildRedisClientOptions(redisUrl))
 
     _redis.on('error', (err) => {
       log.error('Redis connection error', { error: err })
@@ -159,9 +215,14 @@ export function getRedisClient(): Redis {
  * Disconnect Redis client (for graceful shutdown)
  */
 export async function disconnectRedis(): Promise<void> {
-  if (_redis) {
-    await _redis.quit()
-    _redis = null
+  const client = _redis
+  _redis = null
+  if (client) {
+    try {
+      await client.quit()
+    } finally {
+      client.disconnect()
+    }
     log.info('Redis disconnected')
   }
 }
