@@ -40,6 +40,19 @@ describe('parseRedisUrl', () => {
     expect(parseRedisUrl('redis://h:1/2?family=6')).toMatchObject({ db: 2, family: 6 })
   })
 
+  it('parses connectTimeout and keepAlive query params and ignores non-positive or malformed values', () => {
+    expect(parseRedisUrl('redis://h:1?connectTimeout=1800&keepAlive=20000')).toMatchObject({
+      connectTimeout: 1800,
+      keepAlive: 20000,
+    })
+    const invalid = parseRedisUrl('redis://h:1?connectTimeout=0&keepAlive=-5')
+    expect(invalid).not.toHaveProperty('connectTimeout')
+    expect(invalid).not.toHaveProperty('keepAlive')
+    const malformed = parseRedisUrl('redis://h:1?connectTimeout=abc&keepAlive=10s')
+    expect(malformed).not.toHaveProperty('connectTimeout')
+    expect(malformed).not.toHaveProperty('keepAlive')
+  })
+
   it('accepts a raw "/" in the password via the literal-userinfo fallback', () => {
     // The outage shape: unencoded managed-Redis password containing `/` and `+`.
     expect(parseRedisUrl('rediss://prod-user:abc/def+gh@cache.internal:10147')).toEqual({
