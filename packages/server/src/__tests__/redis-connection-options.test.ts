@@ -75,13 +75,13 @@ describe('a stalled connect', () => {
   let port: number
   let connections = 0
   const held: Socket[] = []
-  const savedReject = process.env.NODE_TLS_REJECT_UNAUTHORIZED
 
   beforeAll(async () => {
     dir = mkdtempSync(join(tmpdir(), 'redis-stall-'))
     execFileSync(
       'openssl',
       ['req', '-x509', '-newkey', 'rsa:2048', '-nodes', '-days', '1', '-subj', '/CN=localhost',
+        '-addext', 'subjectAltName=IP:127.0.0.1,DNS:localhost',
         '-keyout', join(dir, 'key.pem'), '-out', join(dir, 'cert.pem')],
       { stdio: 'ignore' },
     )
@@ -98,22 +98,21 @@ describe('a stalled connect', () => {
     })
     await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve))
     port = (server.address() as { port: number }).port
-    // The throwaway certificate is self-signed.
-    process.env.NODE_TLS_REJECT_UNAUTHORIZED = '0'
   })
 
   afterAll(async () => {
     for (const socket of held) socket.destroy()
     await new Promise<void>((resolve) => server.close(() => resolve()))
     rmSync(dir, { recursive: true, force: true })
-    if (savedReject === undefined) delete process.env.NODE_TLS_REJECT_UNAUTHORIZED
-    else process.env.NODE_TLS_REJECT_UNAUTHORIZED = savedReject
   })
 
   it('gives up within the connect timeout, and the next attempt succeeds with keep-alive on', async () => {
     const keepAlive = vi.spyOn(Socket.prototype, 'setKeepAlive')
     const client = new Redis({
       ...parseRedisUrl(`rediss://127.0.0.1:${port}`),
+      // Certificate validation stays on: the throwaway self-signed certificate
+      // is the only trusted CA.
+      tls: { ca: cert },
       ...redisConnectionOptions({ REDIS_CONNECT_TIMEOUT_MS: '300', REDIS_KEEPALIVE_MS: '7000' }),
       maxRetriesPerRequest: 3,
       lazyConnect: true,
